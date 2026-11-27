@@ -762,7 +762,7 @@ let httpOK = false; try { httpOK = localStorage.getItem('http_ok') === '1'; } ca
 // Brave won't load old http:// streams at a bare number address (Radio Caprice) inside this secure app,
 // but it will by name: sslip.io turns 1.2.3.4 into the name 1-2-3-4.sslip.io (free, same server). Speakers keep the original link.
 const hereSrc = u => location.protocol === 'https:' ? u.replace(/^http:\/\/(\d+)\.(\d+)\.(\d+)\.(\d+)(?=[:/]|$)/, 'http://$1-$2-$3-$4.sslip.io') : u;
-const VERSION = '1.39.0';
+const VERSION = '1.39.1';
 const $ = id => document.getElementById(id);
 const els = {
   castBtn: $('castBtn'), castLabel: $('castLabel'), notice: $('notice'), where: $('where'),
@@ -1378,6 +1378,8 @@ window.__onGCastApiAvailable = function (available) {
       carryAfterUnjam = null;
       if (s) { stopHere(); loadStation(s); }
     }
+    if (e.sessionState === S.SESSION_RESUMED) resumeAfterDrop();
+    if (e.sessionState === S.SESSION_STARTED) dropResume = null;
     if (e.sessionState === S.SESSION_START_FAILED) showNotice('The speaker didn’t accept the connection. Try again.');
     // Disconnecting carries the music back to the phone (unless the speaker was stopped).
     if (e.sessionState === S.SESSION_ENDING) {
@@ -1388,7 +1390,9 @@ window.__onGCastApiAvailable = function (available) {
     // Wi-Fi blip: "gave up after 15s", "resume failed", or any code but 0) leaves the speakers alone and the phone
     // silent; before, the phone started playing by itself as soon as it woke up.
     if (e.sessionState === S.SESSION_ENDED && (Date.now() - castTapAt > 120000 || /gave up|resume failed|code [1-9]/.test(String(e.errorCode || '')))) {
-      diag('connection dropped (' + e.errorCode + ') · nothing moves to the phone'); carryOver = null;
+      diag('connection dropped (' + e.errorCode + ') · nothing moves to the phone');
+      // Same as RadioWizard 1.46.2: remember the station; the Android app rejoins the speaker when it's back and it starts again
+      dropResume = carryOver ? { at: Date.now(), st: carryOver } : null; carryOver = null;
     }
     if (e.sessionState === S.SESSION_ENDED) {
       speakerLoading = speakerStation = null; speakerReconnecting = false;
@@ -1399,6 +1403,20 @@ window.__onGCastApiAvailable = function (available) {
   render();
 };
 
+// Same as RadioWizard 1.46.2 (11-27: a speaker group vanished at 00:57 and came back 02:32; it stops when it drops,
+// so rejoining alone = silence). After the app's rejoin, start the station again if the speaker is idle.
+let dropResume = null;
+function resumeAfterDrop() {
+  const d = dropResume; dropResume = null;
+  if (!d || Date.now() - d.at > 3 * 3600e3) return;
+  setTimeout(() => {
+    const ses = cast.framework.CastContext.getInstance().getCurrentSession();
+    if (!ses) return;
+    const m = ses.getMediaSession();
+    if (m && m.playerState && m.playerState !== 'IDLE') { diag('rejoined: the speaker is already playing, left alone'); return; }
+    diag('rejoined: starting ' + d.st.name + ' again'); loadStation(d.st);
+  }, 4000);
+}
 function loadStation(s, stream = speakerStreamFor(s)) {
   const session = ctx.getCurrentSession();
   if (!session) return;
