@@ -762,7 +762,7 @@ let httpOK = false; try { httpOK = localStorage.getItem('http_ok') === '1'; } ca
 // Brave won't load old http:// streams at a bare number address (Radio Caprice) inside this secure app,
 // but it will by name: sslip.io turns 1.2.3.4 into the name 1-2-3-4.sslip.io (free, same server). Speakers keep the original link.
 const hereSrc = u => location.protocol === 'https:' ? u.replace(/^http:\/\/(\d+)\.(\d+)\.(\d+)\.(\d+)(?=[:/]|$)/, 'http://$1-$2-$3-$4.sslip.io') : u;
-const VERSION = '1.39.3';
+const VERSION = '1.40.0';
 const $ = id => document.getElementById(id);
 const els = {
   castBtn: $('castBtn'), castLabel: $('castLabel'), notice: $('notice'), where: $('where'),
@@ -915,15 +915,41 @@ const PAGE = 120;              // stations drawn at a time (the list is long)
 // ── Station list: search, genre, sort ───────────
 function norm(s) { return s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); }
 
+// Forgiving search (same as RadioWizard): any word order, accents and punctuation ignored, "deepspace" finds
+// "Deep Space", one letter off is fine in words of 4+ letters. Near matches only show when nothing matches exactly.
+const qWords = q => norm(q).replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').split(' ').filter(Boolean);
+function oneOff(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, d = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++d > 1) return false;
+    if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+  }
+  return d + (a.length - i) + (b.length - j) <= 1;
+}
+function looseHit(s, words) {   // 2 = every word really there, 1 = only with a letter off, 0 = no match
+  if (!words.length) return 2;
+  if (s._fs !== s.search) { s._fs = s.search; s._f = qWords(s.search).join(' '); s._w = s._f.split(' '); s._j = s._w.join(''); }
+  let r = 2;
+  for (const w of words) {
+    if (s._f.includes(w) || s._j.includes(w)) continue;
+    if (w.length >= 4 && s._w.some(x => oneOff(x, w) || (x.length > w.length && oneOff(x.slice(0, w.length), w)))) { r = 1; continue; }
+    return 0;
+  }
+  return r;
+}
+
 function visible(r = realm) {
   const v = views[r.id];
-  const words = norm(v.query).split(/\s+/).filter(Boolean);
+  const words = qWords(v.query);
   let list = STATIONS.filter(s => {
     if (s.realm !== r.id) return false;
     if (v.filter === 'favs' && !favs.has(s.id)) return false;
     if (v.filter !== 'all' && v.filter !== 'favs' && s.group !== v.filter) return false;
-    return words.every(w => s.search.includes(w));
+    return (s._m = looseHit(s, words)) > 0;
   });
+  if (list.some(s => s._m === 2)) list = list.filter(s => s._m === 2);
   const byName = (a, b) => a.sortName.localeCompare(b.sortName);
   const gi = s => r.genres.findIndex(g => g.id === s.group);
   const cmp = {
